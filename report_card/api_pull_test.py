@@ -7,6 +7,7 @@ import duckdb #DuckDB will process the data with SQL
 import pandas as pd #pandas to work with smaller result summary tables
 from sodapy import Socrata #socrata is used to pull and organize data from NYS opendata
 import time #to sleep between requests
+from datetime import timedelta #to look back at recent dates for backfills
 import requests #to manage multiple requests via API if first attempt breaks
 
 #list the datasets in use for the website project and define their NYS Open Data Codes:
@@ -230,6 +231,30 @@ def convert_georeference_to_wkt(row):
     else:
         return None
 
+#the MTA often first publishes a day/month of ridership as blank or 0, then fills in the real number later.
+#for these datasets, re-pull recent dates on every run and correct the rows we already have.
+    # key: columns that identify a row, value: column that gets corrected, days: how far back to re-pull
+backfill_settings = {
+    "mta_overall_ridership_traffic": {"key": ["date", "mode"], "value": "count", "days": 400},
+    "mta_overall_ridership_traffic_old": {"key": ["month", "agency"], "value": "ridership", "days": 400}
+}
+
+#what to do when a pulled row is already in our database
+def get_conflict_action(duckdb_database):
+    settings = backfill_settings.get(duckdb_database)
+
+    if settings is None:
+        return "ON CONFLICT DO NOTHING"
+
+    value = settings["value"]
+
+    #never replace a number with a blank, or a real number with a placeholder 0
+    return f"""
+        ON CONFLICT ({", ".join(settings["key"])}) DO UPDATE SET {value} = excluded.{value}
+        WHERE excluded.{value} IS NOT NULL
+        AND (excluded.{value} <> 0 OR {duckdb_database}.{value} IS NULL)
+    """
+
 #function to retrieve all rows from a given dataset:
     # takes in the client credentials, desired dataset, and desired output database
     # hard limit of 200k rows per refresh, refreshes until no more data to pull
@@ -244,6 +269,9 @@ def update_duckdb_database(client, dataset, duckdb_database, limit=api_pull_size
         SELECT MAX({get_timestamp_name(duckdb_database)}) FROM {duckdb_database}
     """).fetchone()[0]
 
+    #for datasets that get corrected after publishing, start further back to re-pull recent dates
+    if ((latest_timestamp is not None) and (duckdb_database in backfill_settings)):
+        latest_timestamp -= timedelta(days=backfill_settings[duckdb_database]["days"])
     
     #initialize deliberately single-row dataset for now before first pull
     rows = ["hi"]
@@ -317,7 +345,7 @@ def update_duckdb_database(client, dataset, duckdb_database, limit=api_pull_size
             INSERT INTO {duckdb_database}
             SELECT *
             FROM df_rows_view
-            ON CONFLICT DO NOTHING
+            {get_conflict_action(duckdb_database)}
         """)
     
     return        
