@@ -21,7 +21,13 @@ open_data_dict = {
     "mta_bus_speeds": "cudb-vcni",
     "mta_bus_otp": "8mkn-d32t",
     "mta_lirr_otp" : "6kq9-5ikh",
-    "mta_mnr_otp" : "83hw-i6xw"
+    "mta_mnr_otp" : "83hw-i6xw",
+
+    #RPA YR X: pre-2020 sources for the 2019 numbers (read by build_views.js --RPA_CP)
+    "mta_subway_daily_ridership_2019": "t69i-h2me",   #2019 daily totals, summed by Socrata from MTA Subway Hourly Ridership: 2017-2019
+    "mta_bus_daily_ridership_2019": "98u6-vmgs",      #2019 daily totals, summed by Socrata from MTA Bus Hourly Ridership: 2017-2019
+    "mta_nyct_paratransit_ridership_2016_2023": "fn46-66ir",
+    "mta_daily_ridership_2020_2025": "vxuj-8kew"
 }
 
 #initialize DuckDB database for the report card
@@ -171,6 +177,70 @@ duck_report_card_connect.execute(f"""
     );
 """)
 
+#=====================================================================================
+# RPA YR X tables: pre-2020 sources for the 2019 numbers in build_views.js --RPA_CP
+# (table + column names must match AGGREGATORS_2019 / PCT_BASELINE_2019 in build_views.js)
+# uniqueness keys checked against the live datasets: no duplicate keys, no null key parts
+#=====================================================================================
+
+# create tables "mta_subway_daily_ridership_2019" and "mta_bus_daily_ridership_2019"
+# one row per 2019 day: Socrata adds up the hourly rows server-side (see pull_2019_daily_totals below),
+# instead of downloading the raw hourly rows (2019 alone: 20.7M subway rows, 89.4M bus rows, mostly zero-ridership combinations)
+# enforce uniqueness in table (one row per day)
+# https://dev.socrata.com/foundry/data.ny.gov/t69i-h2me  (subway rows only: transit_mode = 'subway')
+# https://dev.socrata.com/foundry/data.ny.gov/98u6-vmgs
+for daily_2019_table in ["mta_subway_daily_ridership_2019", "mta_bus_daily_ridership_2019"]:
+    duck_report_card_connect.execute(f"""
+        CREATE TABLE IF NOT EXISTS {daily_2019_table} (
+            day TIMESTAMP,
+            ridership FLOAT,
+            transfers FLOAT,
+            CONSTRAINT unique_row UNIQUE(day)
+        );
+    """)
+
+# create table "mta_nyct_paratransit_ridership_2016_2023", define the columns from the dataset
+# enforce uniqueness in table
+# static dataset (2016-10-01 to 2023-12-31), ~1.23 million rows
+# https://dev.socrata.com/foundry/data.ny.gov/fn46-66ir
+duck_report_card_connect.execute(f"""
+    CREATE TABLE IF NOT EXISTS mta_nyct_paratransit_ridership_2016_2023 (
+        day TIMESTAMP,
+        hour_of_promise_time FLOAT,
+        provider_type TEXT,
+        pickup_borough TEXT,
+        trips FLOAT,
+        ridership FLOAT,
+        CONSTRAINT unique_row UNIQUE(day, hour_of_promise_time, provider_type, pickup_borough)
+    );
+""")
+
+# create table "mta_daily_ridership_2020_2025", define the columns from the dataset
+# enforce uniqueness in table (one row per date)
+# static dataset (2020-03-01 to 2025-01-09), 1,776 rows. "_of_comparable_pre_pandemic_day" columns are fractions (0.65 = 65%)
+# note: "buses_total_estimated_ridersip" is misspelled in the source dataset; keep it as is
+# https://dev.socrata.com/foundry/data.ny.gov/vxuj-8kew
+duck_report_card_connect.execute(f"""
+    CREATE TABLE IF NOT EXISTS mta_daily_ridership_2020_2025 (
+        date TIMESTAMP,
+        subways_total_estimated_ridership FLOAT,
+        subways_of_comparable_pre_pandemic_day FLOAT,
+        buses_total_estimated_ridersip FLOAT,
+        buses_of_comparable_pre_pandemic_day FLOAT,
+        lirr_total_estimated_ridership FLOAT,
+        lirr_of_comparable_pre_pandemic_day FLOAT,
+        metro_north_total_estimated_ridership FLOAT,
+        metro_north_of_comparable_pre_pandemic_day FLOAT,
+        access_a_ride_total_scheduled_trips FLOAT,
+        access_a_ride_of_comparable_pre_pandemic_day FLOAT,
+        bridges_and_tunnels_total_traffic FLOAT,
+        bridges_and_tunnels_of_comparable_pre_pandemic_day FLOAT,
+        staten_island_railway_total_estimated_ridership FLOAT,
+        staten_island_railway_of_comparable_pre_pandemic_day FLOAT,
+        CONSTRAINT unique_row UNIQUE(date)
+    );
+""")
+
 ##DO LIRR + MNR
 
 
@@ -213,7 +283,11 @@ def get_timestamp_name(duckdb_database):
         "mta_subway_otp" : "month",
         "mta_overall_ridership_traffic_old" : "month",
         "mta_bus_speeds" : "month",
-        "mta_bus_otp" : "month"
+        "mta_bus_otp" : "month",
+        "mta_subway_daily_ridership_2019" : "day",
+        "mta_bus_daily_ridership_2019" : "day",
+        "mta_nyct_paratransit_ridership_2016_2023" : "day",
+        "mta_daily_ridership_2020_2025" : "date"
 
     }.get(duckdb_database)
     or "none_found")
@@ -374,6 +448,69 @@ update_duckdb_database(nys_client, open_data_dict["mta_bus_speeds"], "mta_bus_sp
 
 #run function for MTA Bus OTP
 update_duckdb_database(nys_client, open_data_dict["mta_bus_otp"], "mta_bus_otp")
+
+#----- RPA YR X: pre-2020 sources (static datasets: after the first full pull, later runs only re-check the last timestamp) -----
+
+#run function for MTA Daily Ridership 2020-2025 (% of comparable pre-pandemic day -> 2019 baselines)
+update_duckdb_database(nys_client, open_data_dict["mta_daily_ridership_2020_2025"], "mta_daily_ridership_2020_2025")
+
+#run function for MTA NYCT Paratransit Ridership 2016-2023 (~1.23M rows, ~7 pulls the first time)
+update_duckdb_database(nys_client, open_data_dict["mta_nyct_paratransit_ridership_2016_2023"], "mta_nyct_paratransit_ridership_2016_2023")
+
+#function to pull ONE year of daily totals from an hourly dataset, added up by Socrata (server-side GROUP BY):
+    # one request, ~365 rows back, instead of tens of millions of hourly rows
+    # the server-side sum takes 1-2+ minutes, so it uses its own client with a longer timeout than nys_client's 60s
+    # static datasets: skip once the table holds every day of the year
+def pull_daily_totals_from_hourly(dataset, duckdb_database, year, extra_where=""):
+
+    days_in_year = 366 if (year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)) else 365
+    have = duck_report_card_connect.execute(f"SELECT COUNT(*) FROM {duckdb_database}").fetchone()[0]
+    if have >= days_in_year:
+        return
+
+    slow_client = Socrata("data.ny.gov", token, user, password, timeout=300)
+
+    max_retries = 5
+    for attempt in range(max_retries):
+        try:
+            rows = slow_client.get(
+                dataset,
+                select="date_trunc_ymd(transit_timestamp) AS day, sum(ridership) AS ridership, sum(transfers) AS transfers",
+                where=f"transit_timestamp >= '{year}-01-01T00:00:00' AND transit_timestamp < '{year + 1}-01-01T00:00:00'{extra_where}",
+                group="day",
+                order="day",
+                limit=1000
+            )
+            break
+        except (requests.exceptions.ChunkedEncodingError, requests.exceptions.ReadTimeout) as e:
+            print(f"{type(e).__name__}, retrying {attempt+1}/{max_retries}...")
+            time.sleep(2 ** attempt)
+    else:
+        raise RuntimeError("Failed after multiple request retries")
+
+    if len(rows) != days_in_year:
+        print(f"WARNING: {duckdb_database}: expected {days_in_year} days for {year}, got {len(rows)}")
+
+    #put into a pandas df, same column order as the table
+    df_rows = pd.DataFrame.from_records(rows)
+    table_columns = [row[0] for row in duck_report_card_connect.execute(f"DESCRIBE {duckdb_database}").fetchall()]
+    df_rows = df_rows.reindex(columns=table_columns)
+
+    duck_report_card_connect.register("df_rows_view", df_rows)
+    duck_report_card_connect.execute(f"""
+        INSERT INTO {duckdb_database}
+        SELECT *
+        FROM df_rows_view
+        ON CONFLICT DO NOTHING
+    """)
+
+    return
+
+#run function for 2019 MTA Subway daily totals (subway rows only, no Staten Island Railway / tram)
+pull_daily_totals_from_hourly(open_data_dict["mta_subway_daily_ridership_2019"], "mta_subway_daily_ridership_2019", 2019, " AND transit_mode = 'subway'")
+
+#run function for 2019 MTA Bus daily totals
+pull_daily_totals_from_hourly(open_data_dict["mta_bus_daily_ridership_2019"], "mta_bus_daily_ridership_2019", 2019)
 
 
 
