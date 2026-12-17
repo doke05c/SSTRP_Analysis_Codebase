@@ -320,12 +320,26 @@ def convert_georeference_to_wkt(row):
 
 #the MTA often first publishes a day/month of ridership as blank or 0, then fills in the real number later.
 #for these datasets, re-pull recent dates on every run and correct the rows we already have.
-    # key: columns that identify a row, value: column that gets corrected, days: how far back to re-pull
+    # key: columns that identify a row, value: column (or list of columns) that gets corrected,
+    # days: how far back to re-pull. EVERY ridership dataset gets the same 100-day re-check.
 backfill_settings = {
-    "mta_overall_ridership_traffic": {"key": ["date", "mode"], "value": "count", "days": 400},
-    "mta_overall_ridership_traffic_old": {"key": ["month", "agency"], "value": "ridership", "days": 400},
-    #AAR 2024-present: re-pull the last ~2 months in case MTA revises them (only "ridership" is refreshed)
-    "mta_nyct_paratransit_ridership_2024_present": {"key": ["day", "hour_of_promise_time", "provider_type", "pickup_borough"], "value": "ridership", "days": 62}
+    "mta_overall_ridership_traffic": {"key": ["date", "mode"], "value": "count", "days": 100},
+    "mta_overall_ridership_traffic_old": {"key": ["month", "agency"], "value": "ridership", "days": 100},
+    #AAR (Access-A-Ride), both paratransit datasets: riders AND trips are re-checked
+    "mta_nyct_paratransit_ridership_2016_2023": {"key": ["day", "hour_of_promise_time", "provider_type", "pickup_borough"], "value": ["ridership", "trips"], "days": 100},
+    "mta_nyct_paratransit_ridership_2024_present": {"key": ["day", "hour_of_promise_time", "provider_type", "pickup_borough"], "value": ["ridership", "trips"], "days": 100},
+    #MTA Daily Ridership 2020-2025 (2019 baselines for LIRR / MNR): every ridership and % column re-checked
+    "mta_daily_ridership_2020_2025": {"key": ["date"], "value": [
+        "subways_total_estimated_ridership", "subways_of_comparable_pre_pandemic_day",
+        "buses_total_estimated_ridersip", "buses_of_comparable_pre_pandemic_day",
+        "lirr_total_estimated_ridership", "lirr_of_comparable_pre_pandemic_day",
+        "metro_north_total_estimated_ridership", "metro_north_of_comparable_pre_pandemic_day",
+        "access_a_ride_total_scheduled_trips", "access_a_ride_of_comparable_pre_pandemic_day",
+        "bridges_and_tunnels_total_traffic", "bridges_and_tunnels_of_comparable_pre_pandemic_day",
+        "staten_island_railway_total_estimated_ridership", "staten_island_railway_of_comparable_pre_pandemic_day"
+    ], "days": 100}
+    #(mta_subway_daily_ridership_2019 / mta_bus_daily_ridership_2019 are not here: they are pulled whole by
+    # pull_daily_totals_from_hourly, not by update_duckdb_database; see the note at that function)
 }
 
 #what to do when a pulled row is already in our database
@@ -337,11 +351,24 @@ def get_conflict_action(duckdb_database):
 
     value = settings["value"]
 
+    #one corrected column (the original form)
     #never replace a number with a blank, or a real number with a placeholder 0
+    if isinstance(value, str):
+        return f"""
+            ON CONFLICT ({", ".join(settings["key"])}) DO UPDATE SET {value} = excluded.{value}
+            WHERE excluded.{value} IS NOT NULL
+            AND (excluded.{value} <> 0 OR {duckdb_database}.{value} IS NULL)
+        """
+
+    #several corrected columns: same rule, applied to each column on its own
+    set_clauses = ",\n            ".join(
+        f"""{v} = CASE WHEN excluded.{v} IS NOT NULL AND (excluded.{v} <> 0 OR {duckdb_database}.{v} IS NULL)
+                  THEN excluded.{v} ELSE {duckdb_database}.{v} END"""
+        for v in value
+    )
     return f"""
-        ON CONFLICT ({", ".join(settings["key"])}) DO UPDATE SET {value} = excluded.{value}
-        WHERE excluded.{value} IS NOT NULL
-        AND (excluded.{value} <> 0 OR {duckdb_database}.{value} IS NULL)
+        ON CONFLICT ({", ".join(settings["key"])}) DO UPDATE SET
+            {set_clauses}
     """
 
 #function to retrieve all rows from a given dataset:
@@ -465,12 +492,12 @@ update_duckdb_database(nys_client, open_data_dict["mta_bus_speeds"], "mta_bus_sp
 update_duckdb_database(nys_client, open_data_dict["mta_bus_otp"], "mta_bus_otp")
 
 #run functions for MTA NYCT Paratransit (Access-A-Ride) Ridership: Report Card + RPA AAR numbers
-#2016-2023 is static (~1.23M rows, ~7 pulls the first time, then only re-checks the last day)
+#2016-2023 (~1.23M rows, ~7 pulls the first time, then its last 100 days each run, like every ridership dataset)
 update_duckdb_database(nys_client, open_data_dict["mta_nyct_paratransit_ridership_2016_2023"], "mta_nyct_paratransit_ridership_2016_2023")
-#2024-present (~690k rows, ~4 pulls the first time, then the last ~2 months each run)
+#2024-present (~690k rows, ~4 pulls the first time, then the last 100 days each run)
 update_duckdb_database(nys_client, open_data_dict["mta_nyct_paratransit_ridership_2024_present"], "mta_nyct_paratransit_ridership_2024_present")
 
-#----- RPA YR X: pre-2020 sources (static datasets: after the first full pull, later runs only re-check the last timestamp) -----
+#----- RPA YR X: pre-2020 sources (vxuj-8kew re-checks its last 100 days each run, like every ridership dataset) -----
 
 #run function for MTA Daily Ridership 2020-2025 (% of comparable pre-pandemic day -> 2019 baselines)
 update_duckdb_database(nys_client, open_data_dict["mta_daily_ridership_2020_2025"], "mta_daily_ridership_2020_2025")
@@ -481,6 +508,8 @@ update_duckdb_database(nys_client, open_data_dict["mta_daily_ridership_2020_2025
     # one request, ~365 rows back, instead of tens of millions of hourly rows
     # the server-side sum takes 1-2+ minutes, so it uses its own client with a longer timeout than nys_client's 60s
     # static datasets: skip once the table holds every day of the year
+    # NOT in backfill_settings (no 100-day re-check): each re-check would re-run the 1-2+ minute
+    # server-side sum for the whole year on every run, and both hourly datasets ended in 2019
 def pull_daily_totals_from_hourly(dataset, duckdb_database, year, extra_where=""):
 
     days_in_year = 366 if (year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)) else 365
