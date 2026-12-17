@@ -10,10 +10,22 @@
 #  - each day type is a block of 12 month rows; the day type blocks are stacked top to bottom
 #    (weekday, then weekend, then overall), 2 blank rows apart, so the same day type for every
 #    year sits in the same rows
-#  - header rows (Month | day type) are bold
+#  - header rows (Month | day type | comparisons) are bold
+#  - comparison columns (computed here in Python and written as plain numbers, not Excel formulas,
+#    so the file holds every value without Excel/LibreOffice recalculating it;
+#    average daily ridership section only), to the right of
+#    each year's values (the first year, 2019, is the baseline; the next year, 2024, is the
+#    YOY anchor):
+#      every year after 2019:   % of 2019        = value / 2019 value
+#      every year after 2024:   YOY prev-year    = value / previous year's value - 1
+#      every year after 2025:   YOY 2024-year    = value / 2024 value - 1
+#    e.g. 2024: % of 2019 | 2025: % of 2019, YOY 2024-2025 |
+#         2026: % of 2019, YOY 2025-2026, YOY 2024-2026 | 2027: % of 2019, YOY 2026-2027, YOY 2024-2027
+#    blank where either month is missing (e.g. Dec 2026 before it is complete)
 #a second section below repeats the same layout for the number of days behind each average.
 #
-#plain values only apart from the bold headers: no number formats, no colors, no formulas (yet).
+#every cell is a plain value computed in Python: no formulas. formatting: bold headers,
+#"mmm yyyy" month dates, "0.0%" comparisons. no colors (yet).
 #
 #run: python3 build_rpa_yr_n_xlsx.py
 
@@ -39,13 +51,18 @@ month_names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
 not_day_types = ["mode", "metric", "sources"]
 
 #layout
-column_width = 13            #every column of the layout (Excel's default is ~8.4)
+column_width = 13            #minimum width of every column of the layout (Excel's default is ~8.4);
+                             #a column is widened past this when its longest cell needs more room
+column_padding = 2           #extra characters of room on top of the longest cell in a column
+bold_extra = 1.1             #bold text is ~10% wider than regular text
 columns_between_years = 1    #empty columns between back-to-back years (2024 | 2025 | 2026)
 columns_between_year_gap = 3 #empty columns between years that are not back to back (2019 ... 2024)
 rows_between_day_types = 2   #rows between day type blocks (the 2nd one holds the next block's header)
 rows_between_tables = 4      #blank rows between the ridership section and the days section
 bold = Font(bold=True)
 month_format = "mmm yyyy"    #how the Month date cells display (Jan 2019)
+percent_format = "0.0%"      #how the comparison cells display
+section_titles = ["Average daily ridership", "Number of days in each average"]
 
 
 def load_jsons():
@@ -66,37 +83,61 @@ def load_jsons():
     return sorted(data, key=sort_key)
 
 
+def comparisons(years):
+    #{year: [(header, other_year, kind), ...]} for the columns to the right of each year's values
+    #kind "share": value / other; kind "change": value / other - 1
+    baseline_year = years[0]                               #2019
+    anchor_year = years[1] if len(years) > 1 else None     #2024
+    result = {}
+    for index, year in enumerate(years):
+        columns = []
+        if index > 0:
+            columns.append((f"% of {baseline_year}", baseline_year, "share"))
+        if index > 1:
+            previous_year = years[index - 1]
+            columns.append((f"YOY {previous_year}-{year}", previous_year, "change"))
+            if previous_year != anchor_year:
+                columns.append((f"YOY {anchor_year}-{year}", anchor_year, "change"))
+        result[year] = columns
+    return result
+
+
 def year_start_columns(years):
-    #{year: first column of its Month | value set}, starting at column A
+    #{year: first column of its Month | value | comparisons set}, starting at column A;
+    #the gaps between sets stay the same however many comparison columns a set has
+    widths = {year: 2 + len(extra) for year, extra in comparisons(years).items()}
     columns = {}
     column = 1
     for index, year in enumerate(years):
         if index > 0:
-            back_to_back = int(year) - int(years[index - 1]) == 1
-            column += 2 + (columns_between_years if back_to_back else columns_between_year_gap)
+            previous_year = years[index - 1]
+            back_to_back = int(year) - int(previous_year) == 1
+            column += widths[previous_year] + (columns_between_years if back_to_back else columns_between_year_gap)
         columns[year] = column
     return columns
 
 
-def write_header(sheet, row, columns, day_type):
-    #bold Month | day type, once per year
+def write_header(sheet, row, columns, day_type, extra_columns):
+    #bold Month | day type | comparison headers, once per year
     for year, column in columns.items():
-        for offset, label in enumerate(["Month", day_type.capitalize()]):
+        labels = ["Month", day_type.capitalize()] + [header for header, _, _ in extra_columns.get(year, [])]
+        for offset, label in enumerate(labels):
             sheet.cell(row=row, column=column + offset, value=label).font = bold
 
 
-def write_section(sheet, start_row, title, day_types, years, data, field):
+def write_section(sheet, start_row, title, day_types, years, data, field, with_comparisons):
     #section title, then one block of 12 month rows per day type, stacked top to bottom;
     #within a block, each year is its own Month | value set of columns, left to right
     sheet.cell(row=start_row, column=1, value=title)
     columns = year_start_columns(years)
+    extra_columns = comparisons(years) if with_comparisons else {}
     row = start_row + 1
 
     for block_index, day_type in enumerate(day_types):
         if block_index > 0:
             row += rows_between_day_types - 1   #the last of these rows is the header row
 
-        write_header(sheet, row, columns, day_type)
+        write_header(sheet, row, columns, day_type, extra_columns)
         row += 1
 
         #one row per month; blank value where the JSON has none (e.g. months not yet complete)
@@ -111,6 +152,18 @@ def write_section(sheet, start_row, title, day_types, years, data, field):
                 if match:
                     sheet.cell(row=row + month_index, column=column + 1, value=match[0][field])
 
+                #comparisons, computed in Python: this year's value vs another year's value, same month;
+                #left blank where either value is missing (or the other year's is 0)
+                this_value = match[0][field] if match else None
+                for offset, (_, other_year, kind) in enumerate(extra_columns.get(year, [])):
+                    other_match = [r for r in data[day_type].get(other_year, []) if r["month"] == month]
+                    other_value = other_match[0][field] if other_match else None
+                    if this_value is None or not other_value:
+                        continue
+                    ratio = this_value / other_value - (1 if kind == "change" else 0)
+                    cell = sheet.cell(row=row + month_index, column=column + 2 + offset, value=ratio)
+                    cell.number_format = percent_format
+
         row += len(month_names)
 
     #row after the last month of the last block
@@ -118,7 +171,36 @@ def write_section(sheet, start_row, title, day_types, years, data, field):
 
 
 def last_layout_column(years):
-    return max(year_start_columns(years).values()) + 1
+    last_year = years[-1]
+    return year_start_columns(years)[last_year] + 1 + len(comparisons(years)[last_year])
+
+
+def displayed_text(cell):
+    #the text a cell shows with its number format, for measuring column widths
+    value = cell.value
+    if value is None:
+        return ""
+    if isinstance(value, (datetime.date, datetime.datetime)):
+        return value.strftime("%b %Y")
+    if isinstance(value, float) and cell.number_format == percent_format:
+        return f"{value:.1%}"
+    if isinstance(value, float):
+        return f"{value:,.2f}"
+    return str(value)
+
+
+def fit_column_widths(sheet, last_column, first_row):
+    #widen each layout column to fit its longest cell (never narrower than column_width).
+    #rows above first_row (sheet header lines) and the section titles in column A are skipped:
+    #they are long single lines that spill into the empty cells to their right
+    for column in range(1, last_column + 1):
+        longest = 0
+        for (cell,) in sheet.iter_rows(min_row=first_row, min_col=column, max_col=column):
+            if cell.value in section_titles:
+                continue
+            length = len(displayed_text(cell)) * (bold_extra if cell.font.bold else 1)
+            longest = max(longest, length)
+        sheet.column_dimensions[get_column_letter(column)].width = max(column_width, round(longest + column_padding, 1))
 
 
 def build():
@@ -149,15 +231,14 @@ def build():
 
         #section 1: average daily ridership
         row = write_section(sheet, first_section_row, "Average daily ridership",
-                            day_types, years, data, "count")
+                            day_types, years, data, "count", with_comparisons=True)
 
         #section 2: number of days behind each average
         write_section(sheet, row + 1 + rows_between_tables, "Number of days in each average",
-                      day_types, years, data, "num_days")
+                      day_types, years, data, "num_days", with_comparisons=False)
 
-        #column widths: the same width for every column of the layout, gap columns included
-        for column in range(1, last_layout_column(years) + 1):
-            sheet.column_dimensions[get_column_letter(column)].width = column_width
+        #column widths: every column at least column_width, wider where a cell needs more room
+        fit_column_widths(sheet, last_layout_column(years), first_section_row)
 
     workbook.save(output_path)
     print(f"wrote {output_path} ({len(workbook.sheetnames)} sheets: {', '.join(workbook.sheetnames)})")
