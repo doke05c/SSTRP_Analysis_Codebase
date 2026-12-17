@@ -92,6 +92,7 @@ month_format = "mmm yyyy"    #how the Month date cells display (Jan 2019)
 percent_format = "0.0%"      #how the comparison cells display
 caveat_lines = 3             #rows reserved for the 2019 caveat on every sheet (2 wrapped rows + the
                              #congestion pricing sentence), so every sheet's data starts on the same row
+#section titles; the agency name (the JSON's "mode") is added after a comma: "Average daily ridership, Subway"
 section_titles = ["Average daily ridership", "Number of days in each average"]
 
 #emphasized title: bold, italic, default_font_size + title_size_increase points; its row is made taller
@@ -324,6 +325,11 @@ def last_layout_column(years):
     return year_start_columns(years)[last_year] + 1 + len(comparisons(years)[last_year])
 
 
+def is_title(value, titles):
+    #True when value is one of titles, with or without the ", <agency>" suffix
+    return isinstance(value, str) and value.split(",")[0] in titles
+
+
 def displayed_text(cell):
     #the text a cell shows with its number format, for measuring column widths
     value = cell.value
@@ -345,7 +351,7 @@ def fit_column_widths(sheet, last_column, first_row):
     for column in range(1, last_column + 1):
         longest = 0
         for (cell,) in sheet.iter_rows(min_row=first_row, min_col=column, max_col=column):
-            if cell.value in section_titles:
+            if is_title(cell.value, section_titles):
                 continue
             length = len(displayed_text(cell)) * (bold_extra if cell.font.bold else 1)
             longest = max(longest, length)
@@ -400,7 +406,7 @@ def build():
             row += 1
 
         #section 1: average daily ridership
-        row = write_section(sheet, first_section_row, "Average daily ridership",
+        row = write_section(sheet, first_section_row, f"Average daily ridership, {mode}",
                             day_types, years, data, "count", with_comparisons=True)
 
         #section 2: number of days behind each average
@@ -412,7 +418,7 @@ def build():
 
         #emphasized section titles (after the widths are set, so the merge knows how far to reach)
         for title_row in range(first_section_row, sheet.max_row + 1):
-            if sheet.cell(row=title_row, column=1).value in emphasized_titles:
+            if is_title(sheet.cell(row=title_row, column=1).value, emphasized_titles):
                 emphasize_title(sheet, title_row, last_layout_column(years))
 
     workbook.save(output_path)
