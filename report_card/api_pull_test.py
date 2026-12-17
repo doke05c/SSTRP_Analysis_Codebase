@@ -321,14 +321,15 @@ def convert_georeference_to_wkt(row):
 #the MTA often first publishes a day/month of ridership as blank or 0, then fills in the real number later.
 #for these datasets, re-pull recent dates on every run and correct the rows we already have.
     # key: columns that identify a row, value: column (or list of columns) that gets corrected,
-    # days: how far back to re-pull. EVERY ridership dataset gets the same 100-day re-check.
+    # days: how far back to re-pull. Ridership datasets that are still updated: 100 days.
+    # Datasets that ended (no longer updated by MTA): only the last 7 days of the dataset.
 backfill_settings = {
     "mta_overall_ridership_traffic": {"key": ["date", "mode"], "value": "count", "days": 100},
     "mta_overall_ridership_traffic_old": {"key": ["month", "agency"], "value": "ridership", "days": 100},
     #AAR (Access-A-Ride), both paratransit datasets: riders AND trips are re-checked
-    "mta_nyct_paratransit_ridership_2016_2023": {"key": ["day", "hour_of_promise_time", "provider_type", "pickup_borough"], "value": ["ridership", "trips"], "days": 100},
+    "mta_nyct_paratransit_ridership_2016_2023": {"key": ["day", "hour_of_promise_time", "provider_type", "pickup_borough"], "value": ["ridership", "trips"], "days": 7},     #ended Dec 2023
     "mta_nyct_paratransit_ridership_2024_present": {"key": ["day", "hour_of_promise_time", "provider_type", "pickup_borough"], "value": ["ridership", "trips"], "days": 100},
-    #MTA Daily Ridership 2020-2025 (2019 baselines for LIRR / MNR): every ridership and % column re-checked
+    #MTA Daily Ridership 2020-2025 (2019 baselines for LIRR / MNR), ended Jan 2025: every ridership and % column re-checked
     "mta_daily_ridership_2020_2025": {"key": ["date"], "value": [
         "subways_total_estimated_ridership", "subways_of_comparable_pre_pandemic_day",
         "buses_total_estimated_ridersip", "buses_of_comparable_pre_pandemic_day",
@@ -337,7 +338,7 @@ backfill_settings = {
         "access_a_ride_total_scheduled_trips", "access_a_ride_of_comparable_pre_pandemic_day",
         "bridges_and_tunnels_total_traffic", "bridges_and_tunnels_of_comparable_pre_pandemic_day",
         "staten_island_railway_total_estimated_ridership", "staten_island_railway_of_comparable_pre_pandemic_day"
-    ], "days": 100}
+    ], "days": 7}
     #(mta_subway_daily_ridership_2019 / mta_bus_daily_ridership_2019 are not here: they are pulled whole by
     # pull_daily_totals_from_hourly, not by update_duckdb_database; see the note at that function)
 }
@@ -492,12 +493,12 @@ update_duckdb_database(nys_client, open_data_dict["mta_bus_speeds"], "mta_bus_sp
 update_duckdb_database(nys_client, open_data_dict["mta_bus_otp"], "mta_bus_otp")
 
 #run functions for MTA NYCT Paratransit (Access-A-Ride) Ridership: Report Card + RPA AAR numbers
-#2016-2023 (~1.23M rows, ~7 pulls the first time, then its last 100 days each run, like every ridership dataset)
+#2016-2023 (~1.23M rows, ~7 pulls the first time, then its last 7 days each run: the dataset ended Dec 2023)
 update_duckdb_database(nys_client, open_data_dict["mta_nyct_paratransit_ridership_2016_2023"], "mta_nyct_paratransit_ridership_2016_2023")
 #2024-present (~690k rows, ~4 pulls the first time, then the last 100 days each run)
 update_duckdb_database(nys_client, open_data_dict["mta_nyct_paratransit_ridership_2024_present"], "mta_nyct_paratransit_ridership_2024_present")
 
-#----- RPA YR X: pre-2020 sources (vxuj-8kew re-checks its last 100 days each run, like every ridership dataset) -----
+#----- RPA YR X: pre-2020 sources (vxuj-8kew re-checks its last 7 days each run: the dataset ended Jan 2025) -----
 
 #run function for MTA Daily Ridership 2020-2025 (% of comparable pre-pandemic day -> 2019 baselines)
 update_duckdb_database(nys_client, open_data_dict["mta_daily_ridership_2020_2025"], "mta_daily_ridership_2020_2025")
