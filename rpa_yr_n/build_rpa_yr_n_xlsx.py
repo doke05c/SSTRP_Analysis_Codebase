@@ -72,6 +72,13 @@ caveat_lines = 3             #rows reserved for the 2019 caveat on every sheet (
                              #congestion pricing sentence), so every sheet's data starts on the same row
 section_titles = ["Average daily ridership", "Number of days in each average"]
 
+#emphasized title: bold, italic, default_font_size + title_size_increase points; its row is made taller
+#and the title cell is merged across as many columns as its text needs
+emphasized_titles = ["Average daily ridership"]
+default_font_size = 11       #openpyxl's default (Calibri 11)
+title_size_increase = 10
+row_height_per_point = 1.3   #row height (points) per font point, so the bigger text is not clipped
+
 
 def load_jsons():
     files = sorted(glob.glob(os.path.join(json_dir, "*.json")))
@@ -258,6 +265,24 @@ def fit_column_widths(sheet, last_column, first_row):
         sheet.column_dimensions[get_column_letter(column)].width = max(column_width, round(longest + column_padding, 1))
 
 
+def emphasize_title(sheet, row, last_column):
+    #bold + italic + bigger font, taller row, and merge across enough columns to show the whole title
+    cell = sheet.cell(row=row, column=1)
+    size = default_font_size + title_size_increase
+    cell.font = Font(bold=True, italic=True, size=size)
+    sheet.row_dimensions[row].height = round(size * row_height_per_point, 1)
+
+    needed_width = len(str(cell.value)) * (size / default_font_size) * bold_extra + column_padding
+    column, width = 1, 0
+    while column < last_column:
+        width += sheet.column_dimensions[get_column_letter(column)].width
+        if width >= needed_width:
+            break
+        column += 1
+    if column > 1:
+        sheet.merge_cells(start_row=row, start_column=1, end_row=row, end_column=column)
+
+
 def build():
     workbook = Workbook()
     workbook.remove(workbook.active)
@@ -297,6 +322,11 @@ def build():
 
         #column widths: every column at least column_width, wider where a cell needs more room
         fit_column_widths(sheet, last_layout_column(years), first_section_row)
+
+        #emphasized section titles (after the widths are set, so the merge knows how far to reach)
+        for title_row in range(first_section_row, sheet.max_row + 1):
+            if sheet.cell(row=title_row, column=1).value in emphasized_titles:
+                emphasize_title(sheet, title_row, last_layout_column(years))
 
     workbook.save(output_path)
     print(f"wrote {output_path} ({len(workbook.sheetnames)} sheets: {', '.join(workbook.sheetnames)})")
