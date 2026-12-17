@@ -24,6 +24,12 @@
 #    blank where either month is missing (e.g. Dec 2026 before it is complete)
 #a second section below repeats the same layout for the number of days behind each average.
 #
+#2019 caveat: each sheet has a "2019 caveat" line under its sources saying whether its 2019
+#values are exact counts or estimates. where a block's 2019 values are estimates (LIRR/MNR weekday
+#and weekend, back-calculated in build_views.js), its 2019 value header and every "% of 2019"
+#header in that block carry "(est.)". congestion pricing comparisons to the 2024 baseline
+#(the YOY columns) never use 2019.
+#
 #every cell is a plain value computed in Python: no formulas. formatting: bold headers,
 #"mmm yyyy" month dates, "0.0%" comparisons. no colors (yet).
 #
@@ -62,6 +68,8 @@ rows_between_tables = 4      #blank rows between the ridership section and the d
 bold = Font(bold=True)
 month_format = "mmm yyyy"    #how the Month date cells display (Jan 2019)
 percent_format = "0.0%"      #how the comparison cells display
+caveat_lines = 3             #rows reserved for the 2019 caveat on every sheet (2 wrapped rows + the
+                             #congestion pricing sentence), so every sheet's data starts on the same row
 section_titles = ["Average daily ridership", "Number of days in each average"]
 
 
@@ -117,10 +125,57 @@ def year_start_columns(years):
     return columns
 
 
-def write_header(sheet, row, columns, day_type, extra_columns):
-    #bold Month | day type | comparison headers, once per year
+def is_2019_estimated(data, day_type):
+    #build_views.js marks back-calculated 2019 values in the JSON's "2019" source note; only the
+    #weekday/weekend/holiday side is back-calculated, 2019 overall is always an exact monthly total
+    return "back-calculated" in data.get("sources", {}).get("2019", "") and day_type != "overall"
+
+
+def caveat_2019(data, day_types):
+    #the caveat rows describing how exact this sheet's 2019 values are: the main text wrapped onto
+    #2 rows at a sentence break, then the congestion pricing sentence on its own row (estimate sheets only)
+    main_text, congestion_pricing_sentence = caveat_2019_text(data, day_types)
+    lines = split_in_two(main_text)
+    if congestion_pricing_sentence:
+        lines.append(congestion_pricing_sentence)
+    return lines
+
+
+def caveat_2019_text(data, day_types):
+    #(main caveat text, congestion pricing sentence or None)
+    estimated = [d for d in day_types if is_2019_estimated(data, d)]
+    exact = [d for d in day_types if d not in estimated]
+    if not estimated:
+        return ("2019 caveat: none. every 2019 value on this sheet is an EXACT count from MTA data, "
+                "so every '% of 2019' compares against an exact figure.", None)
+    return (f"2019 caveat: 2019 {' and '.join(estimated)} values are ESTIMATES (marked 'est.'): "
+            "back-calculated as 2020-2025 daily ridership / MTA's '% of comparable pre-pandemic day', "
+            "then averaged by month. their '% of 2019' columns compare against an estimate. "
+            f"2019 {' and '.join(exact)} values are EXACT (MTA monthly total / days in month), "
+            "so their '% of 2019' compares against an exact figure.",
+            "congestion pricing comparisons to 2024 baseline do not use estimates.")
+
+
+def split_in_two(text):
+    #split text into 2 lines at the sentence break closest to its middle
+    breaks = [i + 1 for i in range(len(text) - 1) if text[i] == "." and text[i + 1] == " "]
+    if not breaks:
+        return [text, ""]
+    cut = min(breaks, key=lambda i: abs(i - len(text) / 2))
+    return [text[:cut], text[cut + 1:]]
+
+
+def write_header(sheet, row, columns, day_type, extra_columns, estimated_2019):
+    #bold Month | day type | comparison headers, once per year;
+    #"(est.)" on the 2019 value header and on "% of 2019" headers when the 2019 values are estimates
+    baseline_year = next(iter(columns))
     for year, column in columns.items():
-        labels = ["Month", day_type.capitalize()] + [header for header, _, _ in extra_columns.get(year, [])]
+        value_label = day_type.capitalize()
+        if estimated_2019 and year == baseline_year:
+            value_label += " (est.)"
+        comparison_labels = [header + (" (est.)" if estimated_2019 and other_year == baseline_year else "")
+                             for header, other_year, _ in extra_columns.get(year, [])]
+        labels = ["Month", value_label] + comparison_labels
         for offset, label in enumerate(labels):
             sheet.cell(row=row, column=column + offset, value=label).font = bold
 
@@ -137,7 +192,7 @@ def write_section(sheet, start_row, title, day_types, years, data, field, with_c
         if block_index > 0:
             row += rows_between_day_types - 1   #the last of these rows is the header row
 
-        write_header(sheet, row, columns, day_type, extra_columns)
+        write_header(sheet, row, columns, day_type, extra_columns, is_2019_estimated(data, day_type))
         row += 1
 
         #one row per month; blank value where the JSON has none (e.g. months not yet complete)
@@ -210,9 +265,9 @@ def build():
     all_jsons = load_jsons()
 
     #every sheet's data starts on the same row: the header lines (mode, source file, one line per
-    #source) differ in count between JSONs, so start below the longest header of all of them
+    #source, 2019 caveat) differ in count between JSONs, so start below the longest header of them all
     most_sources = max(len(data.get("sources", {})) for _, data in all_jsons)
-    first_section_row = 3 + most_sources + 1
+    first_section_row = 3 + most_sources + caveat_lines + 1
 
     for filename, data in all_jsons:
         mode = data.get("mode", filename)
@@ -227,6 +282,9 @@ def build():
         row = 3
         for year_key, source in data.get("sources", {}).items():
             sheet.cell(row=row, column=1, value=f"Source ({year_key}): {source}")
+            row += 1
+        for line in caveat_2019(data, day_types):
+            sheet.cell(row=row, column=1, value=line).font = bold
             row += 1
 
         #section 1: average daily ridership
