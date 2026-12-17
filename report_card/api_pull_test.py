@@ -184,12 +184,12 @@ duck_report_card_connect.execute(f"""
 
 #=====================================================================================
 # RPA YR X tables: pre-2020 sources for the 2019 numbers in build_views.js --RPA_CP
-# (table + column names must match AGGREGATORS_2019 / PCT_BASELINE_2019 in build_views.js)
+# (table + column names must match AGGREGATORS_2019 / PCT_BASELINE_2019 / AAR_PARATRANSIT in build_views.js)
 # uniqueness keys checked against the live datasets: no duplicate keys, no null key parts
 #=====================================================================================
 
 # create tables "mta_subway_daily_ridership_2019" and "mta_bus_daily_ridership_2019"
-# one row per 2019 day: Socrata adds up the hourly rows server-side (see pull_2019_daily_totals below),
+# one row per 2019 day: Socrata adds up the hourly rows server-side (see pull_daily_totals_from_hourly below),
 # instead of downloading the raw hourly rows (2019 alone: 20.7M subway rows, 89.4M bus rows, mostly zero-ridership combinations)
 # enforce uniqueness in table (one row per day)
 # https://dev.socrata.com/foundry/data.ny.gov/t69i-h2me  (subway rows only: transit_mode = 'subway')
@@ -361,10 +361,16 @@ def get_conflict_action(duckdb_database):
             AND (excluded.{value} <> 0 OR {duckdb_database}.{value} IS NULL)
         """
 
-    #several corrected columns: same rule, applied to each column on its own
+    #several corrected columns: same rule, applied to each column on its own.
+    #pulled values arrive as text (Socrata JSON), so cast each one to its column's type first
+    #(a CASE cannot mix the table's FLOAT with the pulled VARCHAR)
+    column_types = dict(duck_report_card_connect.execute(f"""
+        SELECT column_name, data_type FROM duckdb_columns() WHERE table_name = '{duckdb_database}'
+    """).fetchall())
     set_clauses = ",\n            ".join(
-        f"""{v} = CASE WHEN excluded.{v} IS NOT NULL AND (excluded.{v} <> 0 OR {duckdb_database}.{v} IS NULL)
-                  THEN excluded.{v} ELSE {duckdb_database}.{v} END"""
+        f"""{v} = CASE WHEN CAST(excluded.{v} AS {column_types[v]}) IS NOT NULL
+                       AND (CAST(excluded.{v} AS {column_types[v]}) <> 0 OR {duckdb_database}.{v} IS NULL)
+                  THEN CAST(excluded.{v} AS {column_types[v]}) ELSE {duckdb_database}.{v} END"""
         for v in value
     )
     return f"""
@@ -390,14 +396,17 @@ def update_duckdb_database(client, dataset, duckdb_database, limit=api_pull_size
     if ((latest_timestamp is not None) and (duckdb_database in backfill_settings)):
         latest_timestamp -= timedelta(days=backfill_settings[duckdb_database]["days"])
     
-    #initialize deliberately single-row dataset for now before first pull
-    rows = ["hi"]
+    #first_pull: always make at least one pull. (This used to be a 1-row placeholder list, so a real
+    #pull that returned exactly 1 row looped forever, re-pulling that same row: e.g. a dataset whose
+    #last date has a single row, like mta_daily_ridership_2020_2025.)
+    rows = []
+    first_pull = True
 
     #if the previous pull was full size, or if there hasn't been a pull yet, loop through pulls
-    while ((len(rows) == 1) or (len(rows) == api_pull_size)): #<- loop
+    while (first_pull or (len(rows) == api_pull_size)): #<- loop
 
         #if no latest timestamp, data is not in database yet, make up some date that is impossible to precede to pull oldest data first
-        if ((latest_timestamp is None) and (rows == ["hi"])):
+        if ((latest_timestamp is None) and first_pull):
             latest_timestamp = "1900-01-01T00:00:00"
         elif hasattr(latest_timestamp, "strftime"):
             #convert timestamp to proper timestamp format
@@ -430,6 +439,8 @@ def update_duckdb_database(client, dataset, duckdb_database, limit=api_pull_size
             #after multiple failed attempts, finally throw the error
             raise RuntimeError("Failed after multiple request retries")
 
+
+        first_pull = False
 
         if not rows:
             break #<- until nothing is left
