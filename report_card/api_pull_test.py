@@ -23,10 +23,15 @@ open_data_dict = {
     "mta_lirr_otp" : "6kq9-5ikh",
     "mta_mnr_otp" : "83hw-i6xw",
 
+    #Access-A-Ride (AAR): ALL AAR numbers (Report Card + RPA) come from these two paratransit datasets,
+    #"ridership" column (clients + personal care attendants + guests). NOT from sayj-mze2's AAR,
+    #which counts scheduled trips (see the sayj-mze2 overview PDF, "Data Collection Methodology").
+    "mta_nyct_paratransit_ridership_2016_2023": "fn46-66ir",     #Oct 2016 - Dec 2023 (static)
+    "mta_nyct_paratransit_ridership_2024_present": "hasd-hdb7",  #Jan 2024 - present (updated monthly)
+
     #RPA YR X: pre-2020 sources for the 2019 numbers (read by build_views.js --RPA_CP)
     "mta_subway_daily_ridership_2019": "t69i-h2me",   #2019 daily totals, summed by Socrata from MTA Subway Hourly Ridership: 2017-2019
     "mta_bus_daily_ridership_2019": "98u6-vmgs",      #2019 daily totals, summed by Socrata from MTA Bus Hourly Ridership: 2017-2019
-    "mta_nyct_paratransit_ridership_2016_2023": "fn46-66ir",
     "mta_daily_ridership_2020_2025": "vxuj-8kew"
 }
 
@@ -199,21 +204,28 @@ for daily_2019_table in ["mta_subway_daily_ridership_2019", "mta_bus_daily_rider
         );
     """)
 
-# create table "mta_nyct_paratransit_ridership_2016_2023", define the columns from the dataset
-# enforce uniqueness in table
-# static dataset (2016-10-01 to 2023-12-31), ~1.23 million rows
-# https://dev.socrata.com/foundry/data.ny.gov/fn46-66ir
-duck_report_card_connect.execute(f"""
-    CREATE TABLE IF NOT EXISTS mta_nyct_paratransit_ridership_2016_2023 (
-        day TIMESTAMP,
-        hour_of_promise_time FLOAT,
-        provider_type TEXT,
-        pickup_borough TEXT,
-        trips FLOAT,
-        ridership FLOAT,
-        CONSTRAINT unique_row UNIQUE(day, hour_of_promise_time, provider_type, pickup_borough)
-    );
-""")
+# create tables "mta_nyct_paratransit_ridership_2016_2023" and "mta_nyct_paratransit_ridership_2024_present"
+# (Access-A-Ride: used by the Report Card AND build_views.js --RPA_CP; same columns in both datasets)
+# one row per day x hour_of_promise_time x provider_type x pickup_borough
+#   trips     = completed trips for registered AAR clients
+#   ridership = riders on those trips: clients + personal care attendants (PCAs) + guests  <- what we use
+# enforce uniqueness in table (keys checked against the live datasets: no duplicates, no null key parts)
+# 2016-2023: static (2016-10-01 to 2023-12-31), ~1.23 million rows
+#   https://dev.socrata.com/foundry/data.ny.gov/fn46-66ir
+# 2024-present: updated monthly (~20k rows/month), ~690k rows as of Nov 2026
+#   https://dev.socrata.com/foundry/data.ny.gov/hasd-hdb7
+for paratransit_table in ["mta_nyct_paratransit_ridership_2016_2023", "mta_nyct_paratransit_ridership_2024_present"]:
+    duck_report_card_connect.execute(f"""
+        CREATE TABLE IF NOT EXISTS {paratransit_table} (
+            day TIMESTAMP,
+            hour_of_promise_time FLOAT,
+            provider_type TEXT,
+            pickup_borough TEXT,
+            trips FLOAT,
+            ridership FLOAT,
+            CONSTRAINT unique_row UNIQUE(day, hour_of_promise_time, provider_type, pickup_borough)
+        );
+    """)
 
 # create table "mta_daily_ridership_2020_2025", define the columns from the dataset
 # enforce uniqueness in table (one row per date)
@@ -287,6 +299,7 @@ def get_timestamp_name(duckdb_database):
         "mta_subway_daily_ridership_2019" : "day",
         "mta_bus_daily_ridership_2019" : "day",
         "mta_nyct_paratransit_ridership_2016_2023" : "day",
+        "mta_nyct_paratransit_ridership_2024_present" : "day",
         "mta_daily_ridership_2020_2025" : "date"
 
     }.get(duckdb_database)
@@ -310,7 +323,9 @@ def convert_georeference_to_wkt(row):
     # key: columns that identify a row, value: column that gets corrected, days: how far back to re-pull
 backfill_settings = {
     "mta_overall_ridership_traffic": {"key": ["date", "mode"], "value": "count", "days": 400},
-    "mta_overall_ridership_traffic_old": {"key": ["month", "agency"], "value": "ridership", "days": 400}
+    "mta_overall_ridership_traffic_old": {"key": ["month", "agency"], "value": "ridership", "days": 400},
+    #AAR 2024-present: re-pull the last ~2 months in case MTA revises them (only "ridership" is refreshed)
+    "mta_nyct_paratransit_ridership_2024_present": {"key": ["day", "hour_of_promise_time", "provider_type", "pickup_borough"], "value": "ridership", "days": 62}
 }
 
 #what to do when a pulled row is already in our database
@@ -449,13 +464,18 @@ update_duckdb_database(nys_client, open_data_dict["mta_bus_speeds"], "mta_bus_sp
 #run function for MTA Bus OTP
 update_duckdb_database(nys_client, open_data_dict["mta_bus_otp"], "mta_bus_otp")
 
+#run functions for MTA NYCT Paratransit (Access-A-Ride) Ridership: Report Card + RPA AAR numbers
+#2016-2023 is static (~1.23M rows, ~7 pulls the first time, then only re-checks the last day)
+update_duckdb_database(nys_client, open_data_dict["mta_nyct_paratransit_ridership_2016_2023"], "mta_nyct_paratransit_ridership_2016_2023")
+#2024-present (~690k rows, ~4 pulls the first time, then the last ~2 months each run)
+update_duckdb_database(nys_client, open_data_dict["mta_nyct_paratransit_ridership_2024_present"], "mta_nyct_paratransit_ridership_2024_present")
+
 #----- RPA YR X: pre-2020 sources (static datasets: after the first full pull, later runs only re-check the last timestamp) -----
 
 #run function for MTA Daily Ridership 2020-2025 (% of comparable pre-pandemic day -> 2019 baselines)
 update_duckdb_database(nys_client, open_data_dict["mta_daily_ridership_2020_2025"], "mta_daily_ridership_2020_2025")
 
-#run function for MTA NYCT Paratransit Ridership 2016-2023 (~1.23M rows, ~7 pulls the first time)
-update_duckdb_database(nys_client, open_data_dict["mta_nyct_paratransit_ridership_2016_2023"], "mta_nyct_paratransit_ridership_2016_2023")
+#(MTA NYCT Paratransit 2016-2023 is pulled above with the Report Card datasets)
 
 #function to pull ONE year of daily totals from an hourly dataset, added up by Socrata (server-side GROUP BY):
     # one request, ~365 rows back, instead of tens of millions of hourly rows
