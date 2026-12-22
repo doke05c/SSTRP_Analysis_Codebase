@@ -478,11 +478,93 @@ def update_duckdb_database(client, dataset, duckdb_database, limit=api_pull_size
     
     return        
 
+#function to make our stored crossings match ebfx-2m7v (MTA Bridges and Tunnels Hourly Crossings), the source of truth:
+    # MTA adds late-arriving crossings to days it already published, and update_duckdb_database only adds new rows,
+    # so stored days drift from the dataset. (Fall 2026: MTA also moved transit_timestamp from local time to UTC,
+    # which double-counted part of 2026-09-08 here. "date" and "hour" are still local: use those, not transit_timestamp.)
+    # 1. Socrata adds up every day since first_day (one request): first timestamp, number of rows, crossings
+    # 2. any day where our table disagrees is downloaded again, checked against those sums, and replaced whole
+bridge_sync_first_day = "2024-01-01"   #first day the RPA crossings use; earlier days are left as they are
+bridge_sync_days_per_pull = 30         #~150k rows, under the 200k api_pull_size
+
+def sync_bridge_traffic_days(dataset, duckdb_database):
+
+    #the server-side sum can take over a minute, so use a longer timeout than nys_client's 60s
+    slow_client = Socrata("data.ny.gov", token, user, password, timeout=300)
+
+    def get_rows(**request):
+        max_retries = 5
+        for attempt in range(max_retries):
+            try:
+                return slow_client.get(dataset, **request)
+            except (requests.exceptions.ChunkedEncodingError, requests.exceptions.ConnectionError, requests.exceptions.ReadTimeout) as e:
+                print(f"{type(e).__name__}, retrying {attempt+1}/{max_retries}...")
+                time.sleep(2 ** attempt)
+        raise RuntimeError("Failed after multiple request retries")
+
+    #{day: (first timestamp, number of rows, crossings)} in the dataset, and in our table
+    source_days = {
+        row["date"][:10]: (row["first_timestamp"][:19], int(row["row_count"]), int(row["total"]))
+        for row in get_rows(
+            select="date, min(transit_timestamp) AS first_timestamp, count(*) AS row_count, sum(traffic_count) AS total",
+            where=f"date >= '{bridge_sync_first_day}T00:00:00'",
+            group="date",
+            order="date",
+            limit=50000
+        )
+    }
+    if not source_days:
+        raise RuntimeError(f"{duckdb_database}: the dataset returned no days since {bridge_sync_first_day}")
+
+    our_days = {
+        day: (first_timestamp, row_count, total)
+        for day, first_timestamp, row_count, total in duck_report_card_connect.execute(f"""
+            SELECT strftime(date, '%Y-%m-%d'), strftime(MIN(transit_timestamp), '%Y-%m-%dT%H:%M:%S'), COUNT(*), CAST(SUM(traffic_count) AS BIGINT)
+            FROM {duckdb_database}
+            WHERE date >= DATE '{bridge_sync_first_day}'
+            GROUP BY date
+        """).fetchall()
+    }
+
+    different_days = sorted(day for day in source_days if our_days.get(day) != source_days[day])
+    print(f"{duckdb_database}: {len(different_days)} of {len(source_days)} days differ from the dataset")
+    if not different_days:
+        return
+
+    #download everything into a temporary table first, so a failed download leaves our table untouched
+    duck_report_card_connect.execute(f"CREATE OR REPLACE TEMP TABLE repulled_days AS SELECT * FROM {duckdb_database} LIMIT 0")
+    table_columns = [row[0] for row in duck_report_card_connect.execute(f"DESCRIBE {duckdb_database}").fetchall()]
+    for start in range(0, len(different_days), bridge_sync_days_per_pull):
+        days = different_days[start:start + bridge_sync_days_per_pull]
+        day_list = ", ".join(f"'{day}T00:00:00'" for day in days)
+        df_pull = pd.DataFrame.from_records(get_rows(where=f"date in({day_list})", limit=api_pull_size))
+
+        expected_rows = sum(source_days[day][1] for day in days)
+        expected_total = sum(source_days[day][2] for day in days)
+        pulled_total = int(df_pull["traffic_count"].astype(int).sum()) if len(df_pull) else 0
+        if (len(df_pull), pulled_total) != (expected_rows, expected_total):
+            raise RuntimeError(f"{duckdb_database}: {days[0]} to {days[-1]} came back incomplete "
+                               f"({len(df_pull)} of {expected_rows} rows, {pulled_total} of {expected_total} crossings)")
+        duck_report_card_connect.register("df_rows_view", df_pull.reindex(columns=table_columns))
+        duck_report_card_connect.execute("INSERT INTO repulled_days SELECT * FROM df_rows_view")
+        print(f"{duckdb_database}: re-pulled {start + len(days)}/{len(different_days)} days")
+
+    #replace those days. the delete is saved before the insert because DuckDB can still count deleted rows
+    #against the UNIQUE constraint inside one transaction; if the insert fails, the next run re-pulls the missing days
+    different_day_list = ", ".join(f"DATE '{day}'" for day in different_days)
+    duck_report_card_connect.execute(f"DELETE FROM {duckdb_database} WHERE date IN ({different_day_list})")
+    duck_report_card_connect.execute(f"INSERT INTO {duckdb_database} SELECT * FROM repulled_days")
+    duck_report_card_connect.execute("DROP TABLE repulled_days")
+
+    return
+
 #run function for CBD Entries
 update_duckdb_database(nys_client, open_data_dict["cbd_entries"], "cbd_entries")
 
 #run function for MTA Bridge Traffic
 update_duckdb_database(nys_client, open_data_dict["mta_bridge_traffic"], "mta_bridge_traffic")
+#then re-pull any day since 2024 that no longer matches the dataset (late-arriving crossings)
+sync_bridge_traffic_days(open_data_dict["mta_bridge_traffic"], "mta_bridge_traffic")
 
 #run function for MTA Overall Ridership/Traffic
 update_duckdb_database(nys_client, open_data_dict["mta_overall_ridership_traffic"], "mta_overall_ridership_traffic")
