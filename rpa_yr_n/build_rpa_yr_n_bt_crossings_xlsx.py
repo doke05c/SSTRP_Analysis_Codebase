@@ -11,9 +11,9 @@
 #          (written by the Report Card update: node scripts/build_views.js, no flag)
 #
 #sheets, MTA:    CRZ total | non-CRZ total (every crossing not in mta_crz) | one per crossing
-#sheets, PANYNJ: CRZ total | GW Bridge | non-Manhattan total (every crossing not in panynj_crz or
-#                panynj_gw) | one per remaining crossing (the GW Bridge sheet is already that crossing's own)
-#the sheets before the per-crossing ones always add up to every crossing; the script stops if they don't.
+#sheets, PANYNJ: CRZ total | GW Bridge | non-CRZ total (every crossing not in panynj_crz, so it includes the
+#                GW Bridge) | one per remaining crossing (the GW Bridge sheet is already that crossing's own)
+#the CRZ and non-CRZ totals always add up to every crossing; the script stops if they don't.
 #
 #every number is an average over ALL days (no weekday/weekend split): crossings / calendar days.
 #broken down by vehicle type. first year is 2024 (the pre-congestion-pricing year); no 2019.
@@ -373,7 +373,8 @@ def build_workbook(path, agency, period, sheets, types, notes, group_notes):
 def build_agency(agency, prefix, crossings, directions, types, notes, groups, everything):
     #groups: [(sheet name, title, crossings, how to label their directions), ...], the sheets before the per-crossing ones
     #directions: {crossing: {direction: ...}}, or None when only one direction is reported
-    check(crossings, [names for _, _, names, _ in groups], types, everything)
+    #a group of one (GW Bridge) is only that crossing's own sheet, already counted in one of the totals
+    check(crossings, [names for _, _, names, _ in groups if len(names) > 1], types, everything)
     group_notes = [f"{title}: {', '.join(names)}" for _, title, names, _ in groups]
     own_sheet = {names[0] for _, _, names, _ in groups if len(names) == 1}
     sheets = []
@@ -401,7 +402,7 @@ def build():
     build_agency("PANYNJ", "panynj", crossings, None, types, notes, [
         ("CRZ Total", "CRZ crossings", panynj_crz, None),
         ("GW Bridge", "GW Bridge crossings", panynj_gw, None),
-        ("Non-Manhattan Total", "Non-Manhattan crossings", sorted(set(crossings) - set(panynj_crz) - set(panynj_gw)), None),
+        ("Non-CRZ Total", "Non-CRZ crossings", sorted(set(crossings) - set(panynj_crz)), None),
     ], everything)
 
 
