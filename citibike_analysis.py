@@ -28,6 +28,7 @@ column_dict = {
 }   
 
 #list of ntas (long)
+
 crz_nta_list = [
     "Financial District-Battery Park City"
     ,"Tribeca-Civic Center"
@@ -313,7 +314,7 @@ non_mnh_nta_list = si_nta_list + bk_nta_list + bronx_nta_list + queens_nta_list
 non_cbd_nta_list = non_mnh_nta_list + other_mnh_nta_list
 
 #TEMPLATE TO FILL IN VARIABLE NAMES BY YEAR
-list_of_years = ["2024", "2025"] #EDIT HERE TO UPDATE THE LIST OF YEARS TO CHECK
+list_of_years = ["2024", "2025", "2026"] #EDIT HERE TO UPDATE THE LIST OF YEARS TO CHECK
 list_of_source_files_csv = {} #source file dictionary, keeps track of source files through the years
 list_of_source_files_parquet = {} #source file dictionary, keeps track of source files through the years
 list_of_tables = {} #table dictionary, keeps track of tables through the years
@@ -487,4 +488,4 @@ print(all_years_summary_info_df)
 duck_citibike_connect.close()
 
 
-# all_years_summary_info_df.to_csv("citibike_analysis_summary.csv", index=False)
+all_years_summary_info_df.to_csv("citibike_analysis_summary.csv", index=False)
