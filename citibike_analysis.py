@@ -312,6 +312,7 @@ si_nta_list = [
 #make non-mnh and non-cbd lists
 non_mnh_nta_list = si_nta_list + bk_nta_list + bronx_nta_list + queens_nta_list
 non_cbd_nta_list = non_mnh_nta_list + other_mnh_nta_list
+bk_queens_nta_list = bk_nta_list + queens_nta_list
 
 #TEMPLATE TO FILL IN VARIABLE NAMES BY YEAR
 list_of_years = ["2024", "2025", "2026"] #EDIT HERE TO UPDATE THE LIST OF YEARS TO CHECK
@@ -436,7 +437,7 @@ for year in list_of_years: #iterate through the years to read/process duckdb tab
             );
         """)
 
-    #take counts of rides that started in cbd, ended outside of cbd, and vice versa, as well as mnh non cbd to cbd, and within cbd
+    #take counts of rides that started in cbd, ended outside of cbd, and vice versa, as well as mnh non cbd to cbd, within cbd, and brooklyn/queens to cbd and vice versa
     summary_results = duck_citibike_connect.execute(f"""
         SELECT
             EXTRACT(MONTH FROM {column_dict['start time']}) AS month,
@@ -465,17 +466,29 @@ for year in list_of_years: #iterate through the years to read/process duckdb tab
                 THEN 1 ELSE 0 END
             ) AS within_cbd,
 
+            SUM(CASE
+                WHEN {column_dict['start_nta']} = ANY(?)
+                AND {column_dict['end_nta']} = ANY(?)            
+                THEN 1 ELSE 0 END
+            ) AS bk_queens_to_cbd,
+
+            SUM(CASE
+                WHEN {column_dict['start_nta']} = ANY(?)
+                AND {column_dict['end_nta']} = ANY(?)            
+                THEN 1 ELSE 0 END
+            ) AS cbd_to_bk_queens,
+
             COUNT(*) AS total_trips
 
             FROM {table_name}
             GROUP BY month
             ORDER BY month 
-    """, [non_cbd_nta_list, crz_nta_list, crz_nta_list, non_cbd_nta_list, other_mnh_nta_list, crz_nta_list, crz_nta_list, crz_nta_list]).fetchall()
+    """, [non_cbd_nta_list, crz_nta_list, crz_nta_list, non_cbd_nta_list, other_mnh_nta_list, crz_nta_list, crz_nta_list, crz_nta_list, bk_queens_nta_list, crz_nta_list, crz_nta_list, bk_queens_nta_list]).fetchall()
 
     #create a df for just the one year we're looking at
-    one_year_df = pd.DataFrame(summary_results, columns=['month', 'non_cbd_to_cbd', 'cbd_to_non_cbd', 'non_cbd_mnh_to_cbd_mnh', 'within_cbd', 'total trips'])
+    one_year_df = pd.DataFrame(summary_results, columns=['month', 'non_cbd_to_cbd', 'cbd_to_non_cbd', 'non_cbd_mnh_to_cbd_mnh', 'within_cbd', 'bk_queens_to_cbd', 'cbd_to_bk_queens', 'total trips'])
     one_year_df['year'] = year  # add year column
-    one_year_df = one_year_df[['year', 'month', 'non_cbd_to_cbd', 'cbd_to_non_cbd', 'non_cbd_mnh_to_cbd_mnh', 'within_cbd', 'total trips']]  # reorder
+    one_year_df = one_year_df[['year', 'month', 'non_cbd_to_cbd', 'cbd_to_non_cbd', 'non_cbd_mnh_to_cbd_mnh', 'within_cbd', 'bk_queens_to_cbd', 'cbd_to_bk_queens', 'total trips']]  # reorder
 
     #add this yearly df to the summary info list
     all_years_summary_info.append(one_year_df)
